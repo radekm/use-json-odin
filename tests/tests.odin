@@ -1,6 +1,7 @@
 package test
 
 import "core:slice"
+import "core:strings"
 import "core:testing"
 import "../ujson"
 
@@ -294,5 +295,61 @@ test_unicode_parsing :: proc(t: ^testing.T) {
         testing.expect_value(t, parsed_pos.line, 0)
         testing.expect_value(t, parsed_pos.code_point, 6)
         testing.expect_value(t, err, ujson.Invalid_Utf8{})
+    }
+}
+
+@(test)
+test_unexpected_end :: proc(t: ^testing.T) {
+    samples := [?]string {
+        " \"hello",
+
+        "-",
+        "1.",
+        "1.2e",
+        "1.2e+",
+        "1.2e-",
+
+        "[",
+        "[1",
+        "[1,",
+
+        "{",
+        "{ \"foo\"",
+        "{ \"foo\": ",
+        "{ \"foo\": true",
+        "{ \"foo\": true, ",
+    }
+    for s in samples {
+        input := slice.clone(transmute([]u8)s)
+        defer delete(input)
+
+        root, max_depth, parsed_bytes, parsed_pos, err := ujson.parse_prefix_and_mutate_input(input)
+        testing.expect_value(t, max_depth, strings.contains_any(s, "{[") ? 1 : 0)
+        testing.expect_value(t, parsed_bytes, len(s))
+        testing.expect_value(t, parsed_pos.line, 0)
+        testing.expect_value(t, parsed_pos.code_point, len(s))
+        testing.expect_value(t, err, ujson.Unexpected_End_Of_Input{})
+    }
+}
+
+@(test)
+test_invalid_token :: proc(t: ^testing.T) {
+    samples := [?]string {
+        "  nul",
+        " t",
+        " fa",
+        "\thello",
+    }
+    for s in samples {
+        input := slice.clone(transmute([]u8)s)
+        defer delete(input)
+
+        root, max_depth, parsed_bytes, parsed_pos, err := ujson.parse_prefix_and_mutate_input(input)
+        testing.expect_value(t, max_depth, 0)
+        skipped_spaces := len(s) - len(strings.trim_left_space(s))
+        testing.expect_value(t, parsed_bytes, skipped_spaces)
+        testing.expect_value(t, parsed_pos.line, 0)
+        testing.expect_value(t, parsed_pos.code_point, skipped_spaces)
+        testing.expect_value(t, err, ujson.Invalid_Token{})
     }
 }
