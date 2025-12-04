@@ -1,0 +1,63 @@
+on: [push]
+
+jobs:
+  build-and-test-in-bash:
+    strategy:
+      # Continue build even if some platforms fail.
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            arch: arm64
+          - os: ubuntu-latest
+            arch: x64
+          - os: windows-latest
+            arch: x64
+    runs-on: ${{ matrix.os }}
+    name: Build and test in Bash
+    steps:
+      - name: Ensure same LF line endings on all platforms
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+      - uses: actions/checkout@v4
+      - uses: laytan/setup-odin@v2
+        with:
+          branch: dev-2025-12a
+          llvm-version: 21
+      - name: Run tests in bash
+        shell: bash
+        run: |
+          odin build tests -build-mode:test
+
+          if [[ "$OSTYPE" == "linux"* ]]; then
+            /usr/bin/time -v ./tests.bin
+          elif [[ "$OSTYPE" == "darwin"* ]]; then
+            /usr/bin/time -l ./tests.bin
+          else
+            # Windows.
+            time ./tests.exe
+          fi
+  build-and-test-in-cmd:
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            arch: x64
+    runs-on: ${{ matrix.os }}
+    name: Build and test in cmd
+    steps:
+      - name: Ensure same LF line endings on all platforms
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+      - uses: actions/checkout@v4
+      - uses: laytan/setup-odin@v2
+        with:
+          branch: dev-2025-12a
+          llvm-version: 21
+      - name: Run tests in cmd
+        shell: cmd
+        run: |
+          odin build tests -build-mode:test
+          tests.exe
