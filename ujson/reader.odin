@@ -169,6 +169,7 @@ dict :: proc(cursor: Cursor, loc := #caller_location) -> Dict_Cursor {
     return Dict_Cursor{ reader = cursor.reader, dict = dict_val }
 }
 
+// `name` of the key must outlive `reader` associated with `cursor`.
 key_opt :: proc(cursor: Dict_Cursor, name: string, loc := #caller_location) -> (Cursor, bool) {
     if cursor.dict == nil {
         return {}, false
@@ -196,6 +197,7 @@ key_opt :: proc(cursor: Dict_Cursor, name: string, loc := #caller_location) -> (
     return Cursor{ reader = cursor.reader, value = value }, true
 }
 
+// `name` of the key must outlive `reader` associated with `cursor`.
 key :: proc(cursor: Dict_Cursor, name: string, loc := #caller_location) -> Cursor {
     if cursor.dict == nil {
         return {}
