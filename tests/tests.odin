@@ -353,3 +353,128 @@ test_invalid_token :: proc(t: ^testing.T) {
         testing.expect_value(t, err, ujson.Invalid_Token{})
     }
 }
+
+@(test)
+test_already_used_keys :: proc(t: ^testing.T) {
+    s := `{ "a": 1, "b": 2, "c": [true, { "d": 3, "e": 4 }] }`
+    input := slice.clone(transmute([]u8)s)
+    defer delete(input)
+
+    root, max_depth, parsed_bytes, parsed_pos, err := ujson.parse_prefix_and_mutate_input(input)
+    testing.expect_value(t, err, nil)
+
+    // Test reading.
+    reader: ujson.Reader
+    ujson.reader_init(&reader, root)
+    defer ujson.reader_destroy(&reader)
+
+    cur := ujson.reader_get_root_cursor(&reader)
+    dict_cur := ujson.dict(cur)
+    testing.expect_value(t, ujson.key_num_as_str(dict_cur, "a"), "1")
+    testing.expect_value(t, ujson.key_num_as_str(dict_cur, "b"), "2")
+
+    list_cur := ujson.key_list(dict_cur, "c")
+    ok: bool
+
+    cur, ok = ujson.item(&list_cur)
+    testing.expect(t, ok)
+
+    cur, ok = ujson.item(&list_cur)
+    testing.expect(t, ok)
+    {
+        dict_cur := ujson.dict(cur)
+        ujson.key(dict_cur, "d")
+        // Intentionally use `d` again.
+        ujson.key(dict_cur, "d")
+    }
+
+    _, ok = ujson.item(&list_cur)
+    testing.expect(t, !ok)
+
+    // Intentionally use `a` again.
+    testing.expect_value(t, ujson.key_num_as_str(dict_cur, "a"), "1")
+
+    testing.expect_value(t, ujson.reader_has_error(&reader), true)
+    // `d` is the first key which has been used multiple times.
+    testing.expect_value(t, reader.key_already_used_name, "d")
+}
+
+@(test)
+test_unused_keys :: proc(t: ^testing.T) {
+    s := `{ "a": 1, "b": 2, "c": [true, { "d": 3, "e": 4 }] }`
+    input := slice.clone(transmute([]u8)s)
+    defer delete(input)
+
+    root, max_depth, parsed_bytes, parsed_pos, err := ujson.parse_prefix_and_mutate_input(input)
+    testing.expect_value(t, err, nil)
+
+    // Test reading.
+    reader: ujson.Reader
+    ujson.reader_init(&reader, root)
+    defer ujson.reader_destroy(&reader)
+
+    cur := ujson.reader_get_root_cursor(&reader)
+    dict_cur := ujson.dict(cur)
+    testing.expect_value(t, ujson.key_num_as_str(dict_cur, "a"), "1")
+    // Intentionally don't use `b`.
+
+    list_cur := ujson.key_list(dict_cur, "c")
+    ok: bool
+
+    cur, ok = ujson.item(&list_cur)
+    testing.expect(t, ok)
+
+    cur, ok = ujson.item(&list_cur)
+    testing.expect(t, ok)
+    {
+        dict_cur := ujson.dict(cur)
+        ujson.key(dict_cur, "d")
+        // Intentionally don't use `e`.
+    }
+
+    _, ok = ujson.item(&list_cur)
+    testing.expect(t, !ok)
+
+    testing.expect_value(t, ujson.reader_has_error(&reader), false)
+
+    // Find unused keys.
+    {
+        path := make([dynamic]ujson.Path_Segment)
+        defer delete(path)
+
+        unused_b, unused_e: bool
+        find_unused_keys: for {
+            err := ujson.reader_find_next_unused_key(&reader, &path)
+            testing.expect_value(t, err, nil)
+
+            switch len(path) {
+            case 0:
+                // We found everything.
+                break find_unused_keys
+            case 1:
+                testing.expect_value(t, path[0].value, reader.root)
+                // We don't check `idx` because entry position in hash map will differ accross runs.
+                testing.expect_value(t, path[0].key, "b")
+
+                testing.expect(t, !unused_b)
+                unused_b = true
+            case 3:
+                testing.expect_value(t, path[0].value, reader.root)
+                testing.expect_value(t, path[0].key, "c")
+                testing.expect_value(t, path[1].value, ujson.Value(uintptr(list_cur.list) | uintptr(ujson.Kind.List)))
+                testing.expect_value(t, path[1].idx, 1)
+                testing.expect_value(t, path[1].key, "")
+                testing.expect_value(t, path[2].value, cur.value)
+                testing.expect_value(t, path[2].key, "e")
+
+                testing.expect(t, !unused_e)
+                unused_e = true
+            case:
+                // Unexpected length.
+                testing.fail(t)
+                break find_unused_keys
+            }
+        }
+        testing.expect(t, unused_b && unused_e)
+    }
+}

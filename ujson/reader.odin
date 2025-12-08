@@ -231,6 +231,139 @@ reader_has_error :: proc(reader: ^Reader) -> bool {
     return res
 }
 
+// For indexing hash map with a position `pos`.
+// `pos` must be lower than the capacity returned by `runtime.map_cap`.
+@(private)
+entry_by_pos :: proc "contextless" (entries: map[string]Value, pos: int) -> (key: string, value: Value, ok: bool) {
+    ks, vs, hs := runtime.map_kvh_data_static(entries)
+    hash := hs[pos]
+    if !runtime.map_hash_is_valid(hash) {
+        return
+    }
+
+    key   = runtime.map_cell_index_static(ks, uintptr(pos))^
+    value = runtime.map_cell_index_static(vs, uintptr(pos))^
+    ok    = true
+    return
+}
+
+// A segment identifies a list item or a dict key.
+// Returned by `reader_find_next_unused_key`.
+Path_Segment :: struct {
+    // CONSIDER: Rename to `parent`.
+    // Parent value must be list or dict.
+    value: Value,
+    // For list index of the item,
+    // for dict position of the entry with `key` in the hash map (will differ accross runs).
+    idx: int,
+    // Only if `value` is a dict.
+    key: string,
+}
+
+// Call this function with an empty dynamic array `path`,
+// and it will populate it with the path to the first unused key.
+// To find the next unused key, call it again with the `path` returned by the previous call.
+// When the returned `path` is empty, there are no more unused keys.
+reader_find_next_unused_key :: proc(reader: ^Reader, path: ^[dynamic]Path_Segment) -> (err: runtime.Allocator_Error) {
+    // Traversal order:
+    // - Move down if `path` identifies a list item or dict key whose value is itself a list or dict.
+    // - Move up until we can move right to the next list item or the next valid map entry.
+    // - Move right to the next list item or the next valid map entry.
+    //   ==> If it's a map entry, its key will be a candidate for the next unused key.
+    move_down_loop: for {
+        down: Value
+
+        // We were called with empty `path`.
+        // So let's start with the root.
+        if len(path) == 0 {
+            down = reader.root
+        } else {
+            p := &path[len(path) - 1]
+            #partial switch kind(p.value) {
+            case .List:
+                list := (^List)(ptr(p.value))
+                down = list.items[p.idx]
+            case .Dict:
+                dict := (^Dict)(ptr(p.value))
+                key, value, ok := entry_by_pos(dict.entries, p.idx)
+                // Assert that `p.idx` points to the valid entry in hash map.
+                assert(ok)
+                assert(key == p.key)
+                down = value
+            case:
+                panic("Kind of Path_Segment must be either List or Dict")
+            }
+        }
+
+        // Append `down` to `path` if it's List or Dict
+        // (in other words we go down only if `down` is list or dict).
+        #partial switch kind(down) {
+        case .List, .Dict:
+            // We set `idx` to `-1` because in the following step we move to the right.
+            segment := Path_Segment { value = down, idx = -1 }
+            append(path, segment) or_return
+        }
+
+        // Move right to the next valid value.
+        // If unable to move right, move up until a rightward move becomes possible. Then move right.
+        move_up_loop: for {
+
+            // We have searched everything and no unused key was found.
+            if len(path) == 0 {
+                return
+            }
+
+            p := &path[len(path) - 1]
+            #partial switch kind(p.value) {
+            case .List:
+                list := (^List)(ptr(p.value))
+                p.idx += 1
+                // We have successfully moved right.
+                if p.idx < len(list.items) {
+                    continue move_down_loop
+                }
+                // We can't move right - there are no more list items.
+                // We will go up.
+            case .Dict:
+                dict := (^Dict)(ptr(p.value))
+                cap  := runtime.map_cap(transmute(runtime.Raw_Map)dict.entries)
+                // We need a loop because not every slot in hash map contains a valid value.
+                // So it may happen that we have to make multiple moves before finding a valid value.
+                move_right_loop: for {
+                    p.idx += 1
+                    // We can't move right - there are no more hash map entries.
+                    // We will go up.
+                    if p.idx >= cap {
+                        break move_right_loop
+                    }
+                    key, _, ok := entry_by_pos(dict.entries, p.idx)
+                    // This hash map slot doesn't contain any value.
+                    // Let's move to another one.
+                    if !ok {
+                        continue move_right_loop
+                    }
+                    p.key = key
+                    // `p.value` remains same because we're in the same dict.
+
+                    used_key := Used_Key{ dict_ptr = uintptr(dict), key = key }
+                    // This key has been already used so let's continue down.
+                    if used_key in reader.used {
+                        continue move_down_loop
+                    }
+                    // This key hasn't been used yet. So we have the result.
+                    return
+                }
+            case:
+                panic("Kind of Path_Segment must be either List or Dict")
+            }
+
+            // We were unable to move right.
+            // Let's move up and try again.
+            pop(path)
+        }
+    }
+}
+
 reader_destroy :: proc(reader: ^Reader) {
     delete(reader.used)
     reader^ = {}
